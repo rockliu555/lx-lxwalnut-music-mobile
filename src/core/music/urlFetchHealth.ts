@@ -15,6 +15,25 @@ import { playerLog } from '@/utils/log'
 
 const FAILURE_THRESHOLD = 2
 const RELOAD_COOLDOWN_MS = 60_000
+/*
+  After repeated timeouts the source server is either rate limiting us or the connection to
+  it is wedged. Every further attempt costs 8-13 seconds, and the failure strategy adds a
+  dozen more requests, which makes a rate limit worse. Stop asking for a while instead.
+*/
+const FETCH_COOLDOWN_MS = 45_000
+
+let cooldownUntil = 0
+let lastFailure: { message: string; at: number } | null = null
+
+export const isUrlFetchCoolingDown = (): boolean => Date.now() < cooldownUntil
+
+export const getUrlFetchCooldownLeft = (): number =>
+  Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000))
+
+export const getLastUrlFailure = (): { message: string; at: number } | null => lastFailure
+
+export const isTimeoutLike = (failure: { message: string } | null): boolean =>
+  !!failure && TIMEOUT_PATTERN.test(failure.message)
 
 let consecutiveTimeouts = 0
 let lastReloadAt = 0
@@ -35,6 +54,7 @@ export const noteUrlFetchSuccess = () => {
 
 export const noteUrlFetchFailure = (source: string, reason: unknown) => {
   const message = reason instanceof Error ? reason.message : String(reason ?? '')
+  lastFailure = { message, at: Date.now() }
   if (!TIMEOUT_PATTERN.test(message)) return
 
   consecutiveTimeouts++
@@ -66,6 +86,13 @@ export const noteUrlFetchFailure = (source: string, reason: unknown) => {
   isReloading = true
   lastReloadAt = now
   consecutiveTimeouts = 0
+  cooldownUntil = now + FETCH_COOLDOWN_MS
+  console.log(
+    `URL_HEALTH event=cooldown_start api=${apiId} seconds=${FETCH_COOLDOWN_MS / 1000}`
+  )
+  playerLog.warn(
+    `URL_HEALTH event=cooldown_start api=${apiId} seconds=${FETCH_COOLDOWN_MS / 1000}`
+  )
   console.log(`URL_HEALTH event=reload_start api=${apiId} source=${source}`)
   playerLog.warn(`URL_HEALTH event=reload_start api=${apiId} source=${source}`)
   // Dynamic import: keeps this module out of the userApi <-> music import cycle.
