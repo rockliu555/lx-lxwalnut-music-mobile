@@ -49,6 +49,7 @@ import { startPreload } from './preload'
 import { getOfflineCachedUrl, recordOfflineUrl } from './offlineUrlMap'
 import { isCached } from '@/plugins/player/utils'
 import { playerLog, preloadLog } from '@/utils/log'
+import { isUrlFetchCoolingDown, getUrlFetchCooldownLeft } from '@/core/music/urlFetchHealth'
 
 import BackgroundTimer from 'react-native-background-timer'
 import { checkIgnoringBatteryOptimization, checkNotificationPermission } from '@/utils/tools'
@@ -441,6 +442,16 @@ const getMusicPlayUrl = async (
   allowToggleSource?: boolean,
   allowDeadUrlRetry = true
 ): Promise<MusicPlayUrlResult | null> => {
+  /*
+    A source that just timed out repeatedly is not worth another 8-13 second attempt, and the
+    failure chain behind it would fire a dozen more requests. Wait out the cooldown instead.
+  */
+  if (isUrlFetchCoolingDown()) {
+    const left = getUrlFetchCooldownLeft()
+    console.log(`URL_HEALTH event=fetch_skipped reason=cooling_down left_s=${left}`)
+    setStatusText(`音源接口超时，${left} 秒后自动重试`)
+    return null
+  }
   setStatusText(global.i18n.t('player__getting_url'))
   addLoadTimeout()
 
@@ -644,15 +655,17 @@ const getMusicPlayUrl = async (
           qualityConfidence: 'guessed',
         } as MusicPlayUrlResult
       }
-      setStatusText('URL验证失败，尝试降级...')
-      return executeFailureStrategy(
-        musicInfo,
-        isRefresh,
-        new Error('URL验证失败且本地无缓存'),
-        undefined,
-        0,
-        allowToggleSource
+      /*
+        A timed-out probe only proves the network was slow, not that the URL is dead.
+        Failing here used to start the whole switch-source chain (dozens of extra requests)
+        for a perfectly playable track. Hand the URL to the player instead: if it really is
+        dead, the player reports a real error within a second or two.
+      */
+      console.log(
+        `QUALITY_VALIDATE event=network_error action=proceed_with_url reason=${validation.error}`
       )
+      setStatusText('')
+      return { ...result, requestedQuality } as MusicPlayUrlResult
     }
     const isDeadUrl = (validation.httpStatus ?? 0) >= 400 || !!validation.error
     if (allowDeadUrlRetry && isDeadUrl) {

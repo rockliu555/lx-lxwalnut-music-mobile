@@ -19,6 +19,8 @@ import { filterFileName } from '@/utils'
 import { readLyric, readPic } from '@/utils/localMediaMetadata'
 import { setMusicInfo } from '@/core/player/playInfo'
 import { guardFailedSkip } from './failureGuard'
+import { getLastUrlFailure, isTimeoutLike, isUrlFetchCoolingDown, getUrlFetchCooldownLeft } from '@/core/music/urlFetchHealth'
+import { playerLog } from '@/utils/log'
 
 export type FailureStrategy = 'togglePlatform' | 'lowerQuality' | 'toggleSource' | 'playNext'
 
@@ -448,6 +450,14 @@ export const executeFailureStrategy = async (
   allowToggleSource?: boolean
 ): Promise<FailureStrategyResult | null> => {
   if (!triedUrls) triedUrls = new Set()
+  if (isUrlFetchCoolingDown()) {
+    const left = getUrlFetchCooldownLeft()
+    console.log(`PLAY_STRATEGY event=blocked reason=cooling_down left_s=${left}`)
+    playerLog.warn(`PLAY_STRATEGY event=blocked reason=cooling_down left_s=${left}`)
+    setStatusText(`音源接口超时，${left} 秒后自动重试`)
+    return null
+  }
+
   const strategies = (settingState.setting['player.failureStrategy'] ?? []) as FailureStrategy[]
   const currentMusicInfo = 'progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo
 
@@ -549,6 +559,10 @@ export const executeFailureStrategy = async (
   )
   console.log('PLAY_STRATEGY event=failure_detail error=', error?.message ?? error)
 
+  const lastUrlFailure = getLastUrlFailure()
+  const timeoutRecent =
+    !!lastUrlFailure && Date.now() - lastUrlFailure.at < 30_000 && isTimeoutLike(lastUrlFailure)
+
   for (let i = startIndex; i < strategies.length; i++) {
     const strategy = strategies[i]
     if (isShouldStop(currentMusicInfo)) {
@@ -570,13 +584,39 @@ export const executeFailureStrategy = async (
     let result: FailureStrategyResult | null = null
 
     switch (strategy) {
-      case 'lowerQuality':
+      case 'lowerQuality': {
+        /*
+          Lower qualities are served by the same host. If the preferred one just timed out,
+          the lower ones will time out too, so don't burn another 8 seconds on each.
+        */
+        if (timeoutRecent) {
+          console.log(
+            'PLAY_STRATEGY event=skip strategy=lower_quality reason=source_timeout_recent'
+          )
+          playerLog.warn('PLAY_STRATEGY event=skip strategy=lower_quality reason=source_timeout_recent')
+          continue
+        }
         result = await tryLowerQuality(musicInfo, currentMusicInfo, isRefresh, triedUrls, i)
         break
+      }
       case 'togglePlatform':
         if (allowToggleSource === false) {
           console.log(
             'PLAY_STRATEGY event=blocked strategy=switch_platform reason=quality_switch_mode'
+          )
+          continue
+        }
+        /*
+          A source-wide timeout is not fixed by searching the other four platforms: every
+          search and every candidate URL is another request to the same rate-limited key.
+          This single strategy used to emit 10-20 requests per failed song.
+        */
+        if (timeoutRecent) {
+          console.log(
+            'PLAY_STRATEGY event=skip strategy=switch_platform reason=source_timeout_recent'
+          )
+          playerLog.warn(
+            'PLAY_STRATEGY event=skip strategy=switch_platform reason=source_timeout_recent'
           )
           continue
         }
