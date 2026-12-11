@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   android:
@@ -73,3 +73,21 @@ jobs:
         with:
           name: signing-keystore-backup
           path: signing-keystore.b64
+
+      - name: Read package version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release with APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="selfsigned-v${{ steps.version.outputs.version }}-${{ github.run_number }}"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" android/app/build/outputs/apk/release/*.apk \
+            --title "自签名构建 v${{ steps.version.outputs.version }} (#${{ github.run_number }})" \
+            --notes "自签名构建（含自愈补丁）。安装前请先备份，并卸载官方版本：签名不同，不能覆盖安装。"
