@@ -152,6 +152,32 @@ export const waitUserApiSourceReady = async (
   // 汽水：插件已经加载完却没声明 qs，说明它本来就不支持，直接走内置，不要白等 8 秒
   if (hasBuiltinFallback && !loadingIds.has(resolved.id)) return true
   if (!state.list.some((api) => api.id === resolved.id)) return true
+  /*
+    The plugin is configured but its runtime is gone (the native QuickJS thread died, or the
+    runtime was destroyed). Nobody is loading it, so waiting burns the full 8s timeout on
+    *every* attempt: the four failure strategies then add up to ~30 seconds of silence, and
+    switching to another source hits the same gate. Rebuild the runtime right away instead.
+  */
+  if (!loadingIds.has(resolved.id)) {
+    console.log(
+      `[PLAYER][gate] ${source} plugin_runtime_missing action=rebuild plugin=${resolved.id}`
+    )
+    try {
+      await setUserApi(resolved.id, true)
+    } catch (error: unknown) {
+      console.log(
+        `[PLAYER][gate] ${source} plugin_rebuild_failed plugin=${resolved.id} error=${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+      return hasBuiltinFallback
+    }
+    if (resolveUserApiAdapter(source).adapter) return true
+    console.log(
+      `[PLAYER][gate] ${source} plugin_lacks_source action=fail_fast plugin=${resolved.id}`
+    )
+    return hasBuiltinFallback
+  }
   try {
     console.log(
       `[PLAYER][gate] ${source} user_plugin_not_ready wait_start timeout_ms=${timeoutMs} plugin=${resolved.id}`
