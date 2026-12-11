@@ -232,6 +232,20 @@ export const destroyUserApi = (apiId?: string) => {
   refreshUserApiRoutes()
 }
 
+/**
+ * Rebuild a plugin runtime in place.
+ *
+ * A runtime that stopped answering cannot be interrupted from JS, but it can be detached
+ * (map removal + thread quit in the native module) and replaced with a fresh one, which is
+ * what the URL-pipeline watchdog needs.
+ */
+export const reloadUserApiRuntime = async (apiId: string): Promise<boolean> => {
+  if (!state.list.some((api) => api.id === apiId)) return false
+  destroyUserApi(apiId)
+  await setUserApi(apiId, true)
+  return true
+}
+
 export const setUserApiStatus: (typeof action)['setStatus'] = (status, message) => {
   action.setStatus(status, message)
 }
