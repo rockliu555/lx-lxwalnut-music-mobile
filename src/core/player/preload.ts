@@ -72,11 +72,20 @@ const preloadNextMusic = async () => {
 
         if (tryCount < maxTries - 1) {
           const nextInfo = await getNextPlayMusicInfo()
-          if (nextInfo && 'progress' in nextInfo.musicInfo === false) {
+          /*
+            getNextPlayMusicInfo() derives from the *currently playing* song, so after a
+            failure it hands back the same song again. Retrying it five times in one second
+            hammers the source API and is a plausible trigger for server side rate limiting.
+          */
+          if (
+            nextInfo &&
+            'progress' in nextInfo.musicInfo === false &&
+            nextInfo.musicInfo.id !== currentInfo.id
+          ) {
             preloadLog.info(`Fallback to next song: "${nextInfo.musicInfo.name}"`)
             currentInfo = nextInfo.musicInfo
           } else {
-            preloadLog.info('No more songs available for fallback')
+            preloadLog.info('preload_failed stage=no_other_song action=stop')
             break
           }
         }

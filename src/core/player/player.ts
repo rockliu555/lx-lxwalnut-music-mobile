@@ -264,7 +264,7 @@ const diffCurrentMusicInfo = (curMusicInfo: LX.Music.MusicInfo | LX.Download.Lis
   )
 }
 
-const createDelayNextTimeout = (delay: number) => {
+const createDelayNextTimeout = (delay: number, shouldFire: () => boolean = () => true) => {
   let timeout: number | null
   const clearDelayNextTimeout = () => {
     if (timeout) {
@@ -278,6 +278,10 @@ const createDelayNextTimeout = (delay: number) => {
     timeout = BackgroundTimer.setTimeout(() => {
       timeout = null
       if (global.lx.isPlayedStop) return
+      if (!shouldFire()) {
+        console.log(`PLAYER event=delay_next_skipped reason=guard delay_ms=${delay}`)
+        return
+      }
       void playNext(true)
     }, delay)
   }
@@ -288,8 +292,14 @@ const createDelayNextTimeout = (delay: number) => {
   }
 }
 const { addDelayNextTimeout, clearDelayNextTimeout } = createDelayNextTimeout(5000)
+/*
+  The 30s "still loading" timer used to fire unconditionally. A fetch that failed and was
+  replaced by another song left its timer armed, so 30 seconds later a healthy track was
+  skipped for no reason - the regular "one song every 30 seconds" cascade. Only fire while a
+  URL fetch is genuinely still pending.
+*/
 const { addDelayNextTimeout: addLoadTimeout, clearDelayNextTimeout: clearLoadTimeout } =
-  createDelayNextTimeout(30000)
+  createDelayNextTimeout(30000, () => !!global.lx.gettingUrlId)
 
 type MusicPlayUrlResult = FailureStrategyResult
 
