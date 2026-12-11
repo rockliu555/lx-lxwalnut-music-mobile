@@ -162,10 +162,18 @@ export const waitUserApiSourceReady = async (
     console.log(
       `[PLAYER][gate] ${source} plugin_runtime_missing action=rebuild plugin=${resolved.id}`
     )
+    writeLog.warn(
+      `[PLAYER][gate] ${source} plugin_runtime_missing action=rebuild plugin=${resolved.id}`
+    )
     try {
       await setUserApi(resolved.id, true)
     } catch (error: unknown) {
       console.log(
+        `[PLAYER][gate] ${source} plugin_rebuild_failed plugin=${resolved.id} error=${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+      writeLog.warn(
         `[PLAYER][gate] ${source} plugin_rebuild_failed plugin=${resolved.id} error=${
           error instanceof Error ? error.message : String(error)
         }`
