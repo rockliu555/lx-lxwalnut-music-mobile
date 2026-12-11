@@ -296,15 +296,32 @@ export const validateAudioUrl = async (
   try {
     const theoreticalSizeMB = getTheoreticalSizeMB(requestedQuality, qualitySizes)
 
+    /*
+      The probe must not outlive its own timeout: a rejected race used to leave the HEAD
+      request hanging on the wire, and enough of those starve the HTTP client until every
+      later URL appears unplayable. Abort it explicitly and clear the timer on both paths.
+    */
+    const controller = new AbortController()
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('HEAD请求超时')), timeout)
+      timeoutId = setTimeout(() => {
+        try {
+          controller.abort()
+        } catch {}
+        reject(new Error('HEAD请求超时'))
+      }, timeout)
     })
 
     const fetchPromise = fetch(url, {
       method: 'HEAD',
+      signal: controller.signal,
     })
 
-    resp = await Promise.race([fetchPromise, timeoutPromise])
+    try {
+      resp = await Promise.race([fetchPromise, timeoutPromise])
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId)
+    }
 
     if (!resp.ok) {
       logger(`HEAD请求失败: ${resp.status} ${resp.statusText}，尝试GET请求验证...`)

@@ -33,6 +33,7 @@ import {
 } from './utils'
 
 import { getLogFilter } from '@/utils/debugLog'
+import { noteUrlFetchFailure, noteUrlFetchSuccess } from './urlFetchHealth'
 import { fetchAndApplyDetailedQuality } from '@/utils/musicSdk/wy/musicDetail.js'
 import { fetchAndApplyTxDetailedQuality } from '@/utils/musicSdk/tx/musicDetail.js'
 import { fetchAndApplyKgDetailedQuality } from '@/utils/musicSdk/kg/musicDetail.js'
@@ -314,9 +315,11 @@ const getMusicUrlInner = async ({
       console.log(
         `[API][fetch] success | declared=${declaredQuality ?? 'undeclared'} | requested=${targetQuality} | platform=${currentMusicInfo.source} | url: ${result.url}`
       )
+    noteUrlFetchSuccess()
     return result.url
   } catch (apiError) {
     if (enableCacheValidation) await invalidateMusicUrl(currentMusicInfo, targetQuality)
+    noteUrlFetchFailure(currentMusicInfo.source, apiError)
   }
 
   //         playerAction.setPlayQuality(targetQuality)
