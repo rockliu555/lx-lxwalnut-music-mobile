@@ -48,7 +48,7 @@ import { isOneDriveMusicInfo } from '@/core/oneDrive/utils'
 import { startPreload } from './preload'
 import { getOfflineCachedUrl, recordOfflineUrl } from './offlineUrlMap'
 import { isCached } from '@/plugins/player/utils'
-import { preloadLog } from '@/utils/log'
+import { playerLog, preloadLog } from '@/utils/log'
 
 import BackgroundTimer from 'react-native-background-timer'
 import { checkIgnoringBatteryOptimization, checkNotificationPermission } from '@/utils/tools'
@@ -322,6 +322,44 @@ const withFallbackTimeout = <T>(task: Promise<T>, ms: number): Promise<T | null>
         resolve(null)
       })
   })
+
+const URL_FETCH_WATCHDOG_MS = 45_000
+let urlFetchWatchdogTimer: number | null = null
+let urlFetchAutoRetryUsed: string | null = null
+
+const clearUrlFetchWatchdog = () => {
+  if (urlFetchWatchdogTimer == null) return
+  BackgroundTimer.clearTimeout(urlFetchWatchdogTimer)
+  urlFetchWatchdogTimer = null
+}
+
+/*
+  A fetch that never settles keeps global.lx.gettingUrlId non-empty, and every playback
+  state event is dropped while it is set (see plugins/player/service.ts), which freezes the
+  UI until the app is restarted. This watchdog bounds the wait: it clears the flag and, if
+  the song is still current, retries the URL once so playback can recover by itself.
+*/
+const armUrlFetchWatchdog = (token: string, musicId: string) => {
+  clearUrlFetchWatchdog()
+  urlFetchWatchdogTimer = BackgroundTimer.setTimeout(() => {
+    urlFetchWatchdogTimer = null
+    if (global.lx.gettingUrlId !== token) return
+    if (playerState.playMusicInfo.musicInfo?.id !== musicId) return
+    global.lx.gettingUrlId = ''
+    console.log(`URL_HEALTH event=watchdog_trip song_id=${musicId} action=clear_flag`)
+    playerLog.warn(`URL_HEALTH event=watchdog_trip song_id=${musicId} action=clear_flag`)
+    setStatusText('')
+    if (urlFetchAutoRetryUsed === musicId) return
+    if (!getPlayIntent()) return
+    if (global.lx.playerResolvedMusicId === musicId) return
+    const musicInfo = playerState.playMusicInfo.musicInfo
+    if (!musicInfo) return
+    urlFetchAutoRetryUsed = musicId
+    console.log(`URL_HEALTH event=watchdog_retry song_id=${musicId}`)
+    playerLog.warn(`URL_HEALTH event=watchdog_retry song_id=${musicId}`)
+    setMusicUrl(musicInfo, true)
+  }, URL_FETCH_WATCHDOG_MS)
+}
 
 export const retrySameSourceUrl = async (
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem,
@@ -656,7 +694,10 @@ export const setMusicUrl = (
   global.lx.playerResolvedMusicId = ''
 
   if (cancelDelayRetry) cancelDelayRetry()
-  global.lx.gettingUrlId = createGettingUrlId(musicInfo)
+  const fetchToken = createGettingUrlId(musicInfo)
+  global.lx.gettingUrlId = fetchToken
+  if (urlFetchAutoRetryUsed && urlFetchAutoRetryUsed !== musicInfo.id) urlFetchAutoRetryUsed = null
+  armUrlFetchWatchdog(fetchToken, musicInfo.id)
 
   const getResolvedUrl = async () => {
     const relayResult = await resolveRelayMusic(musicInfo, !!isRefresh)
@@ -710,8 +751,12 @@ export const setMusicUrl = (
       lastResolvedUrl = result.url
       lastResolvedMusicId = result.musicInfo.id
 
-      global.lx.gettingUrlId = ''
-      clearLoadTimeout()
+      // A retry started by the watchdog owns the newer token; never clear it from here.
+      if (global.lx.gettingUrlId === fetchToken) {
+        global.lx.gettingUrlId = ''
+        clearUrlFetchWatchdog()
+        clearLoadTimeout()
+      }
       setStatusText('')
       if (isWyCloudMusic(originalMusicInfo as LX.Music.MusicInfo)) {
         console.log(
@@ -758,9 +803,10 @@ export const setMusicUrl = (
       global.app_event.error()
     })
     .finally(() => {
-      if (musicInfo.id === playerState.playMusicInfo.musicInfo?.id && global.lx.gettingUrlId) {
+      if (global.lx.gettingUrlId === fetchToken) {
         global.lx.gettingUrlId = ''
         clearLoadTimeout()
+        clearUrlFetchWatchdog()
       }
     })
 }
