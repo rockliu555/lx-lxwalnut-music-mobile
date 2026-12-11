@@ -33,6 +33,7 @@ import {
 } from './utils'
 
 import { getLogFilter } from '@/utils/debugLog'
+import { playerLog } from '@/utils/log'
 import { noteUrlFetchFailure, noteUrlFetchSuccess } from './urlFetchHealth'
 import { fetchAndApplyDetailedQuality } from '@/utils/musicSdk/wy/musicDetail.js'
 import { fetchAndApplyTxDetailedQuality } from '@/utils/musicSdk/tx/musicDetail.js'
@@ -319,6 +320,13 @@ const getMusicUrlInner = async ({
     return result.url
   } catch (apiError) {
     if (enableCacheValidation) await invalidateMusicUrl(currentMusicInfo, targetQuality)
+    const fetchErrorMessage = apiError instanceof Error ? apiError.message : String(apiError)
+    console.log(
+      `[API][fetch] failed event=fetch_error source=${currentMusicInfo.source} id=${currentMusicInfo.id} quality=${targetQuality} reason=${fetchErrorMessage}`
+    )
+    playerLog.error(
+      `[API][fetch] failed source=${currentMusicInfo.source} id=${currentMusicInfo.id} quality=${targetQuality} reason=${fetchErrorMessage}`
+    )
     noteUrlFetchFailure(currentMusicInfo.source, apiError)
   }
 
