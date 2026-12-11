@@ -1,0 +1,75 @@
+name: Build (self-signed)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js / JDK 21 / npm dependencies
+        uses: ./.github/actions/setup
+
+      - name: Drop local JDK path
+        shell: bash
+        run: sed -i '/^org.gradle.java.home=/d' android/gradle.properties
+
+      - name: Prepare signing key
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LX_KEYSTORE_BASE64 }}
+        run: |
+          set -e
+          KEYSTORE=android/app/release.keystore
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            echo "restored=1" >> "$GITHUB_OUTPUT"
+            echo "Using keystore from secret LX_KEYSTORE_BASE64."
+          else
+            keytool -genkeypair -v -keystore "$KEYSTORE" -alias lxmusic \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass lxmusic123 -keypass lxmusic123 \
+              -dname "CN=LX Music Personal, OU=Personal, O=Personal, L=CN, ST=CN, C=CN"
+            base64 -w0 "$KEYSTORE" > signing-keystore.b64
+            echo "restored=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::New signing key generated. Save the 'signing-keystore-backup' artifact as secret LX_KEYSTORE_BASE64 so future builds can upgrade in place."
+          fi
+
+      - name: Build release APK
+        shell: bash
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -PMYAPP_UPLOAD_STORE_FILE=release.keystore \
+            -PMYAPP_UPLOAD_STORE_PASSWORD=lxmusic123 \
+            -PMYAPP_UPLOAD_KEY_ALIAS=lxmusic \
+            -PMYAPP_UPLOAD_KEY_PASSWORD=lxmusic123
+
+      - name: Remove keystore from workspace
+        if: always()
+        shell: bash
+        run: rm -f android/app/release.keystore
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: lx-music-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload keystore backup (first run only)
+        if: steps.signing.outputs.restored == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-keystore-backup
+          path: signing-keystore.b64
